@@ -1,0 +1,189 @@
+---
+title: コンパイル・アセンブル例 (コラッツの問題)
+description: TINYC によるコラッツの問題プログラムと、コンパイル・アセンブル・メモリ初期化形式への変換例
+---
+
+import { InlineCpuDemo } from '../../../components/InlineCpuDemo';
+
+[コラッツの問題（Collatz problem）](https://ja.wikipedia.org/wiki/%E3%82%B3%E3%83%A9%E3%83%83%E3%83%84%E3%81%AE%E5%95%8F%E9%A1%8C)の計算を行うプログラムを例に、**TINYC → TINYASM → 機械語 → Verilogメモリ初期値** の一連の変換過程を確認します。
+
+<div className="playground-launch-banner">
+  <div>
+    <strong>このプログラムをブラウザ上で編集・ステップ実行できます</strong>
+    <div style={{ fontSize: '0.85rem', opacity: 0.85 }}>
+      入力値 n を変えて、スタックやメモリの動きを1命令または1クロック単位で観察してみましょう。
+    </div>
+  </div>
+  <a href="/playground/?sample=collatz" className="playground-btn">
+    Playground で開く →
+  </a>
+</div>
+
+## コラッツの問題とは
+
+自然数 `n` が与えられたときに、
+
+- `n` が偶数のとき：`n` を 2 で割る（`n >> 1`）
+- `n` が奇数のとき：`n` に 3 を掛けて 1 を足す（`n * 3 + 1`）
+
+という操作を `n` が `1` になるまで繰り返します。コラッツの問題とは「あらゆる自然数 `n` について有限回の操作で `n` が `1` になるかどうか？」という未解決問題です。
+
+---
+
+## 1. C言語風プログラム (TINYC)
+
+`in` から `n` を入力し、`1` になるまで途中経過を `out(n)` で出力しながら操作を繰り返します。
+
+```c
+n=in;
+while(n>1){
+  out(n);
+  if(n&1){
+   n= n*3+1;
+  } else {
+   n = n>>1;
+  }
+ }
+out(n);
+halt;
+int n;
+```
+
+> **ポイント**: TINYC では `int n;` を書いた位置にそのままデータ領域（`n: 0`）が出力されます。CPUは `000` 番地から命令実行を開始するため、変数宣言 `int n;` は `halt;` の後ろに記述します。
+
+---
+
+## 2. コンパイル結果 (`tinyc` 出力 → TINYASM アセンブリ言語)
+
+`tinyc` に入力すると、`while` や `if-else` がラベル（`_001T`, `_001F`, `_002T`, `_002F`）と条件分岐命令 `JZ`・無条件分岐 `JMP` に展開され、数式は逆ポーランド記法順のスタック命令列に変換されます。
+
+```text
+       IN
+       POP n
+_001T:
+       PUSH n
+       PUSHI 1
+       GT
+       JZ _001F
+       PUSH n
+       OUT
+       PUSH n
+       PUSHI 1
+       BAND
+       JZ _002F
+       PUSH n
+       PUSHI 3
+       MUL
+       PUSHI 1
+       ADD
+       POP n
+       JMP _002T
+_002F:
+       PUSH n
+       PUSHI 1
+       SHR
+       POP n
+_002T:
+       JMP _001T
+_001F:
+       PUSH n
+       OUT
+       HALT
+n: 0
+```
+
+---
+
+## 3. アセンブル結果 (`tinyasm` 出力 → ラベル表と機械語)
+
+`tinyasm` によって各ラベルの番地が決定され、16ビット（16進4桁）の機械語プログラムに変換されます。変数 `n` は `01B` 番地に配置されています。
+
+```text
+*** LABEL LIST ***
+_001F   018
+_001T   002
+_002F   013
+_002T   017
+n       01B
+
+*** MACHINE PROGRAM ***
+000:D000                IN
+001:301B                POP n
+                _001T:
+002:201B                PUSH n
+003:1001                PUSHI 1
+004:F00E                GT
+005:5018                JZ _001F
+006:201B                PUSH n
+007:E000                OUT
+008:201B                PUSH n
+009:1001                PUSHI 1
+00A:F005                BAND
+00B:5013                JZ _002F
+00C:201B                PUSH n
+00D:1003                PUSHI 3
+00E:F002                MUL
+00F:1001                PUSHI 1
+010:F000                ADD
+011:301B                POP n
+012:4017                JMP _002T
+                _002F:
+013:201B                PUSH n
+014:1001                PUSHI 1
+015:F004                SHR
+016:301B                POP n
+                _002T:
+017:4002                JMP _001T
+                _001F:
+018:201B                PUSH n
+019:E000                OUT
+01A:0000                HALT
+01B:0000        n: 0
+```
+
+---
+
+## 4. メモリ形式へ変換 (`mac2mem` 出力 → Verilog HDL)
+
+`mac2mem` を使うと、[`ram.v`](/tinycpu/ram-v/) の `initial` ブロックにそのまま貼り付けられる Verilog 代入文が得られます。
+
+```verilog
+mem[12'h000] = 16'hD000;        //      IN
+mem[12'h001] = 16'h301B;        //      POP n
+                                //_001T:
+mem[12'h002] = 16'h201B;        //      PUSH n
+mem[12'h003] = 16'h1001;        //      PUSHI 1
+mem[12'h004] = 16'hF00E;        //      GT
+mem[12'h005] = 16'h5018;        //      JZ _001F
+mem[12'h006] = 16'h201B;        //      PUSH n
+mem[12'h007] = 16'hE000;        //      OUT
+mem[12'h008] = 16'h201B;        //      PUSH n
+mem[12'h009] = 16'h1001;        //      PUSHI 1
+mem[12'h00A] = 16'hF005;        //      BAND
+mem[12'h00B] = 16'h5013;        //      JZ _002F
+mem[12'h00C] = 16'h201B;        //      PUSH n
+mem[12'h00D] = 16'h1003;        //      PUSHI 3
+mem[12'h00E] = 16'hF002;        //      MUL
+mem[12'h00F] = 16'h1001;        //      PUSHI 1
+mem[12'h010] = 16'hF000;        //      ADD
+mem[12'h011] = 16'h301B;        //      POP n
+mem[12'h012] = 16'h4017;        //      JMP _002T
+                                //_002F:
+mem[12'h013] = 16'h201B;        //      PUSH n
+mem[12'h014] = 16'h1001;        //      PUSHI 1
+mem[12'h015] = 16'hF004;        //      SHR
+mem[12'h016] = 16'h301B;        //      POP n
+                                //_002T:
+mem[12'h017] = 16'h4002;        //      JMP _001T
+                                //_001F:
+mem[12'h018] = 16'h201B;        //      PUSH n
+mem[12'h019] = 16'hE000;        //      OUT
+mem[12'h01A] = 16'h0000;        //      HALT
+mem[12'h01B] = 16'h0000;        //      n: 0
+```
+
+---
+
+## 5. シミュレータでの実行
+
+<InlineCpuDemo client:only="react" defaultSampleId="collatz" defaultMode="instruction" />

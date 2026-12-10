@@ -1,0 +1,53 @@
+---
+title: TINYCPU — Verilog HDL & FPGA 教育用プロセッサ
+description: シンプルな16ビットスタックマシン TINYCPU、アセンブラ TINYASM、C言語風コンパイラ TINYC の設計解説・ソースコードとブラウザ動作シミュレータ。
+template: splash
+hero:
+  tagline: 約250行のVerilog HDLで動く16ビットスタックCPUと、Perl製アセンブラ TINYASM・Flex/Bison製コンパイラ TINYC。ブラウザ上で内部回路・バスの動きを観察しながらプログラムを編集・実行できます。
+  actions:
+    - text: Playground (エディタ & CPUシミュレータ) を開く
+      link: /playground/
+      icon: right-arrow
+      variant: primary
+    - text: TINYCPU 設計ドキュメントを読む
+      link: /overview/
+      icon: open-book
+      variant: secondary
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+import { InlineCpuDemo } from '../../components/InlineCpuDemo';
+
+## TINYCPU の内部動作をその場で体験
+
+下の回路図は `tinycpu.v` の実際のハードウェア構成（`state0`, `pc0`, `ir0`, `obuf0`, `stack0`, `alu0`, `ram0`, `abus`, `dbus`）をそのままサイクル精度で再現しています。**「クロック詳細」**（1クロック単位で状態遷移と制御信号・バス転送を観察）と **「命令ステップ」**（1命令単位でテンポよく実行）を自由に切り替えられます。
+
+<InlineCpuDemo client:only="react" defaultSampleId="collatz" defaultMode="clock" />
+
+## コンテンツ一覧
+
+<CardGrid>
+  <Card title="1. TINYCPU ハードウェア設計" icon="setting">
+    データ16ビット・アドレス12ビット（4096ワード）の完全スタックアーキテクチャCPU。`defs.v`, `alu.v`, `counter.v`, `state.v`, `stack.v`, `ram.v`, `tinycpu.v` の全ソースコードと動作仕様を掲載しています。
+    <br /><br />
+    [命令セットを見る →](/tinycpu/isa/) ・ [TINYCPU本体 (tinycpu.v) →](/tinycpu/tinycpu-v/)
+  </Card>
+
+  <Card title="2. TINYASM アセンブラ & TINYC コンパイラ" icon="document">
+    わずか65行のPerlで書かれた2パスアセンブラ `tinyasm` と、`flex` (`tinyc.l`)・`bison` (`tinyc.y`) によるC言語風コンパイラ `tinyc` の設計を解説しています。
+    <br /><br />
+    [アセンブラ (tinyasm) →](/toolchain/tinyasm/) ・ [コンパイラ (tinyc.y) →](/toolchain/tinyc-y/)
+  </Card>
+
+  <Card title="3. ブラウザ IDE & シミュレータ (Playground)" icon="laptop">
+    ブラウザ上で TINYC や TINYASM のコードを書き換え、機械語への変換・ブレークポイント実行・8段データスタック・RAM・入出力ポートの変化をリアルタイムに試せます。
+    <br /><br />
+    [Playground を起動する →](/playground/)
+  </Card>
+
+  <Card title="4. FPGAボード実装 & 講義資料・書籍" icon="rocket">
+    Spartan-3E / Spartan-3A スタータキット向けの周辺回路（チャタリング除去・LCD制御・UCF）、広島大学大学院の英語講義資料（PDF全8回）、関連書籍・連載情報を収録しています。
+    <br /><br />
+    [トップ回路 (cpu_top.v) →](/fpga/cpu-top-v/) ・ [Course Materials →](/materials/course-materials/)
+  </Card>
+</CardGrid>

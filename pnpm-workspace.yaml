@@ -1,0 +1,6 @@
+allowBuilds:
+  esbuild: true
+  sharp: true
+overrides:
+  sitemap: "^8.0.0"
+  undici: "^6.21.1"

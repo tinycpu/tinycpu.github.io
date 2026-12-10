@@ -1,0 +1,37 @@
+:root {
+  --sl-color-accent-low: #172554;
+  --sl-color-accent: #2563eb;
+  --sl-color-accent-high: #bfdbfe;
+  --sl-content-width: 52rem;
+}
+
+.playground-launch-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+  margin: 1.25rem 0;
+  border-radius: 0.75rem;
+  border: 1px solid var(--sl-color-accent);
+  background: color-mix(in srgb, var(--sl-color-accent) 10%, transparent);
+}
+
+.playground-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 1.1rem;
+  border-radius: 0.5rem;
+  background: var(--sl-color-accent);
+  color: #ffffff !important;
+  font-weight: 600;
+  text-decoration: none !important;
+  font-size: 0.9rem;
+  white-space: nowrap;
+  transition: opacity 0.15s ease;
+}
+
+.playground-btn:hover {
+  opacity: 0.9;
+}

@@ -13,9 +13,11 @@ import { parseVcd, type ParsedVcd } from '../../core/vcdParser';
 import { CodeEditor } from '../playground/CodeEditor';
 import { VcdWaveformViewer } from './VcdWaveformViewer';
 
+const FROM_CPU_ID = 'from-cpu';
+
 interface Props {
   isActive: boolean;
-  injectedMemRequest?: { verilogMem: string; nonce: number } | null;
+  injectedMemRequest?: { verilogMem: string; nonce: number; label?: string } | null;
   onShowToast?: (msg: string) => void;
 }
 
@@ -29,6 +31,7 @@ export const VerilogPlayground: React.FC<Props> = ({
     VERILOG_SAMPLES[0].files.map((f) => ({ ...f }))
   );
   const [activeFileIdx, setActiveFileIdx] = useState<number>(0);
+  const [injectedLabel, setInjectedLabel] = useState<string>('');
   const [preferredSignals, setPreferredSignals] = useState<string[] | undefined>(
     VERILOG_SAMPLES[0].defaultSignals
   );
@@ -74,7 +77,8 @@ export const VerilogPlayground: React.FC<Props> = ({
     ) {
       lastInjectedNonceRef.current = injectedMemRequest.nonce;
       const nextFiles = createTinyCpuVerilogFiles(injectedMemRequest.verilogMem);
-      setPresetId('tinycpu-collatz');
+      setPresetId(FROM_CPU_ID);
+      setInjectedLabel(injectedMemRequest.label ?? '');
       setFiles(nextFiles);
       const ramIdx = nextFiles.findIndex((f) => f.name === 'ram.v');
       setActiveFileIdx(ramIdx >= 0 ? ramIdx : 0);
@@ -172,6 +176,9 @@ export const VerilogPlayground: React.FC<Props> = ({
               onChange={(e) => handleSelectPreset(e.target.value)}
               className="pg-select"
             >
+              {presetId === FROM_CPU_ID && (
+                <option value={FROM_CPU_ID}>[TinyCPU シミュレータから転送] {injectedLabel || 'プログラム'}</option>
+              )}
               {VERILOG_SAMPLES.map((s) => (
                 <option key={s.id} value={s.id}>
                   [{s.category}] {s.title}
@@ -223,6 +230,12 @@ export const VerilogPlayground: React.FC<Props> = ({
       {currentSample && (
         <div className="pg-sample-desc">
           <strong>{currentSample.title}:</strong> {currentSample.description}
+        </div>
+      )}
+      {presetId === FROM_CPU_ID && (
+        <div className="pg-sample-desc">
+          <strong>TinyCPU シミュレータから転送したプログラム{injectedLabel ? `（${injectedLabel}）` : ''}:</strong>{' '}
+          シミュレータで入力したプログラムの機械語を ram.v の初期値に書き込み、TinyCPU の Verilog 記述（tinycpu.v ほか）を iverilog で実行しています。
         </div>
       )}
 

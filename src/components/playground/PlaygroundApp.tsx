@@ -57,6 +57,7 @@ export const PlaygroundApp: React.FC = () => {
   const [injectedVerilogReq, setInjectedVerilogReq] = useState<{
     verilogMem: string;
     nonce: number;
+    label?: string;
   } | null>(null);
 
   const [sampleId, setSampleId] = useState<string>('collatz');
@@ -480,7 +481,12 @@ export const PlaygroundApp: React.FC = () => {
       return;
     }
     setIsRunning(false);
-    setInjectedVerilogReq({ verilogMem: verilogMemText, nonce: Date.now() });
+    const langLabel = lang === 'tinyc' ? 'TINYC' : lang === 'tinyasm' ? 'TINYASM' : '機械語';
+    setInjectedVerilogReq({
+      verilogMem: verilogMemText,
+      nonce: Date.now(),
+      label: currentSample ? `${langLabel}・例題「${currentSample.title}」ベース` : langLabel,
+    });
     setWorkspaceMode('verilog');
     showToast('プログラムを ram.v に設定して iverilog シミュレーションを開始しました');
   };

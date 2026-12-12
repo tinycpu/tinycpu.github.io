@@ -1,4 +1,4 @@
-// TINYASM assembler & mac2mem converter faithfully ported from tinyasm and mac2mem (Perl)
+// TINYASM assembler & mac2mem converter for Slide/iverilog TinyCPU (9 instructions, no IN)
 
 export const MCODE: Record<string, number> = {
   HALT: 0x0000,
@@ -8,7 +8,6 @@ export const MCODE: Record<string, number> = {
   JMP: 0x4000,
   JZ: 0x5000,
   JNZ: 0x6000,
-  IN: 0xd000,
   OUT: 0xe000,
   ADD: 0xf000,
   SUB: 0xf001,
@@ -34,13 +33,13 @@ export const MCODE: Record<string, number> = {
 const ADDR_OPS = new Set(['PUSH', 'POP', 'JMP', 'JZ', 'JNZ']);
 
 export interface AssemblerDiagnostic {
-  line: number; // 1-based line number
+  line: number;
   severity: 'error' | 'warning';
   message: string;
 }
 
 export interface AssembledLine {
-  lineNumber: number; // 1-based
+  lineNumber: number;
   rawLine: string;
   address: number | null;
   word: number | null;
@@ -55,18 +54,17 @@ export interface AssembleResult {
   addrToLine: Record<number, number>;
   lineToAddr: Record<number, number>;
   listing: string;
+  machineCodeText: string;
   verilogMem: string;
   diagnostics: AssemblerDiagnostic[];
 }
 
 function stripComment(line: string): string {
-  // Strip // or # or ; comments
   return line.replace(/(\/\/|#|;).*$/, '');
 }
 
 export function assembleTinyAsm(source: string): AssembleResult {
   const rawLines = source.replace(/\r\n/g, '\n').split('\n');
-  // Avoid trailing empty newline creating spurious blank line in listing if source ends with \n
   if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
     rawLines.pop();
   }
@@ -122,6 +120,7 @@ export function assembleTinyAsm(source: string): AssembleResult {
   listingParts.push('');
   listingParts.push('*** MACHINE PROGRAM ***');
 
+  const machineParts: string[] = [];
   const verilogParts: string[] = [];
 
   addr = 0;
@@ -200,7 +199,15 @@ export function assembleTinyAsm(source: string): AssembleResult {
       word = val & 0xffff;
     } else if (opMatch) {
       const mnemonic = opMatch[1].toUpperCase();
-      if (ADDR_OPS.has(mnemonic) || mnemonic === 'PUSHI') {
+      if (mnemonic === 'IN') {
+        diagnostics.push({
+          line: lineNum,
+          severity: 'error',
+          message:
+            'この TinyCPU (iverilog版) には IN 命令はありません。初期値はラベル付きデータ（例: n: 11）でメモリに設定してください。',
+        });
+        word = 0;
+      } else if (ADDR_OPS.has(mnemonic) || mnemonic === 'PUSHI') {
         diagnostics.push({
           line: lineNum,
           severity: 'error',
@@ -243,6 +250,7 @@ export function assembleTinyAsm(source: string): AssembleResult {
     const addrHex = curAddr.toString(16).toUpperCase().padStart(3, '0');
     const wordHex = finalWord.toString(16).toUpperCase().padStart(4, '0');
     listingParts.push(`${addrHex}:${wordHex}\t${rawLine}`);
+    machineParts.push(`${addrHex}:${wordHex}\t// ${rawLine.trim()}`);
     verilogParts.push(`mem[12'h${addrHex}] = 16'h${wordHex};\t//\t${rawLine.trim()}`);
   }
 
@@ -256,6 +264,7 @@ export function assembleTinyAsm(source: string): AssembleResult {
     addrToLine,
     lineToAddr,
     listing: listingParts.join('\n') + '\n',
+    machineCodeText: machineParts.join('\n') + (machineParts.length ? '\n' : ''),
     verilogMem: verilogParts.join('\n') + (verilogParts.length ? '\n' : ''),
     diagnostics,
   };

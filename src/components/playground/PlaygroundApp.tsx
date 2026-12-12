@@ -10,7 +10,12 @@ import {
 } from '../../core/tinycpu';
 import { assembleTinyAsm, type AssembleResult } from '../../core/tinyasm';
 import { compileTinyC, type CompileResult } from '../../core/tinyc';
-import { SAMPLE_PROGRAMS } from '../../core/samples';
+import {
+  parseMachineCode,
+  generateStandaloneIverilog,
+  type MachineCodeParseResult,
+} from '../../core/machineCode';
+import { SAMPLE_PROGRAMS, type InputLanguage } from '../../core/samples';
 import {
   CpuDatapathSvg,
   formatVal12,
@@ -20,45 +25,53 @@ import {
 import { CodeEditor } from './CodeEditor';
 
 type ExecGranularity = 'instruction' | 'clock';
-type MiddleTab = 'trace' | 'ram' | 'listing';
+type MiddleTab = 'trace' | 'ram' | 'iverilog';
 
 const SIGNAL_GROUPS: { title: string; keys: (keyof ControlSignals)[] }[] = [
   {
-    title: 'バス出力ドライバ',
-    keys: ['pc2abus', 'ir2abus', 'ir2dbus', 'qtop2dbus', 'alu2dbus', 'ram2dbus', 'in2dbus'],
+    title: 'バス出力 (abus / dbus)',
+    keys: ['pc2abus', 'ir2abus', 'ram2dbus', 'ir2dbus', 'stack2dbus', 'alu2dbus'],
   },
   {
-    title: 'レジスタ / RAM ラッチ',
-    keys: ['pcinc', 'abus2pc', 'dbus2ir', 'dbus2qtop', 'dbus2ram', 'dbus2obuf'],
+    title: 'レジスタ / メモリ書き込み',
+    keys: ['pcinc', 'abus2pc', 'dbus2ir', 'dbus2stack', 'dbus2ram', 'dbus2out'],
   },
   {
     title: 'スタック / ステート制御',
-    keys: ['push', 'pop', 'cont', 'halt'],
+    keys: ['push', 'pop', 'halt'],
   },
 ];
+
+interface TraceRow {
+  address: number;
+  initialWord: number;
+  text: string;
+}
 
 export const PlaygroundApp: React.FC = () => {
   const cpuRef = useRef<TinyCpuSimulator>(new TinyCpuSimulator());
 
   const [sampleId, setSampleId] = useState<string>('collatz');
-  const [lang, setLang] = useState<'tinyc' | 'tinyasm'>('tinyc');
+  const [lang, setLang] = useState<InputLanguage>('tinyc');
   const [cCode, setCCode] = useState<string>(SAMPLE_PROGRAMS[0].code);
   const [asmCode, setAsmCode] = useState<string>('');
+  const [macCode, setMacCode] = useState<string>('');
 
   const [compileRes, setCompileRes] = useState<CompileResult | null>(null);
   const [assembleRes, setAssembleRes] = useState<AssembleResult | null>(null);
+  const [macRes, setMacRes] = useState<MachineCodeParseResult | null>(null);
   const [snapshot, setSnapshot] = useState<CpuSnapshot>(() => cpuRef.current.getSnapshot());
 
   const [execMode, setExecMode] = useState<ExecGranularity>('instruction');
   const [numFormat, setNumFormat] = useState<NumberFormat>('dec');
   const [middleTab, setMiddleTab] = useState<MiddleTab>('trace');
+  const [previewSubTab, setPreviewSubTab] = useState<'asm' | 'mac'>('asm');
+  const [showRefModal, setShowRefModal] = useState<boolean>(false);
 
   const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [speedHz, setSpeedHz] = useState<number>(8); // steps per second
+  const [speedHz, setSpeedHz] = useState<number>(8);
   const [breakpoints, setBreakpoints] = useState<Set<number>>(new Set());
 
-  const [inputText, setInputText] = useState<string>('6');
-  const [queueText, setQueueText] = useState<string>('');
   const [ramFilter, setRamFilter] = useState<'used' | 'all'>('used');
   const [ramBaseAddr, setRamBaseAddr] = useState<string>('0');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -70,7 +83,7 @@ export const PlaygroundApp: React.FC = () => {
     }, 2400);
   }, []);
 
-  const parseInputNumber = (raw: string): number => {
+  const parseNum = (raw: string): number => {
     const t = raw.trim();
     if (!t) return 0;
     if (t.toLowerCase().startsWith('0x')) {
@@ -81,37 +94,14 @@ export const PlaygroundApp: React.FC = () => {
     return Number.isNaN(n) ? 0 : n & 0xffff;
   };
 
-  const applyInputsToCpu = useCallback((inStr: string, qStr: string) => {
-    const cpu = cpuRef.current;
-    const trimmedQ = qStr.trim();
-    if (trimmedQ.length > 0) {
-      const vals = trimmedQ
-        .split(/[\s,]+/)
-        .filter(Boolean)
-        .map((s) => parseInputNumber(s));
-      cpu.setInputQueue(vals);
-      if (vals.length > 0) {
-        cpu.setInput(vals[0]);
-      }
-    } else {
-      cpu.setInputQueue([]);
-      cpu.setInput(parseInputNumber(inStr));
-    }
-  }, []);
-
-  // Build & load helper
+  // Build & Load pipeline for any of the 3 input languages
   const buildAndLoad = useCallback(
-    (
-      targetLang: 'tinyc' | 'tinyasm',
-      sourceC: string,
-      sourceAsm: string,
-      inStr: string,
-      qStr: string
-    ) => {
+    (targetLang: InputLanguage, srcC: string, srcAsm: string, srcMac: string) => {
       setIsRunning(false);
       if (targetLang === 'tinyc') {
-        const cRes = compileTinyC(sourceC);
+        const cRes = compileTinyC(srcC);
         setCompileRes(cRes);
+        setMacRes(null);
         if (!cRes.success) {
           setAssembleRes(null);
           return;
@@ -120,22 +110,32 @@ export const PlaygroundApp: React.FC = () => {
         const aRes = assembleTinyAsm(cRes.asm);
         setAssembleRes(aRes);
         if (aRes.success) {
+          setMacCode(aRes.machineCodeText);
           cpuRef.current.loadProgram(aRes.words);
-          applyInputsToCpu(inStr, qStr);
+          setSnapshot(cpuRef.current.getSnapshot());
+        }
+      } else if (targetLang === 'tinyasm') {
+        setCompileRes(null);
+        setMacRes(null);
+        const aRes = assembleTinyAsm(srcAsm);
+        setAssembleRes(aRes);
+        if (aRes.success) {
+          setMacCode(aRes.machineCodeText);
+          cpuRef.current.loadProgram(aRes.words);
           setSnapshot(cpuRef.current.getSnapshot());
         }
       } else {
         setCompileRes(null);
-        const aRes = assembleTinyAsm(sourceAsm);
-        setAssembleRes(aRes);
-        if (aRes.success) {
-          cpuRef.current.loadProgram(aRes.words);
-          applyInputsToCpu(inStr, qStr);
+        setAssembleRes(null);
+        const mRes = parseMachineCode(srcMac);
+        setMacRes(mRes);
+        if (mRes.success) {
+          cpuRef.current.loadProgram(mRes.words);
           setSnapshot(cpuRef.current.getSnapshot());
         }
       }
     },
-    [applyInputsToCpu]
+    []
   );
 
   // Initialize from URL parameters on mount
@@ -147,21 +147,22 @@ export const PlaygroundApp: React.FC = () => {
     }
 
     const urlCode = params.get('code');
-    const urlLang = params.get('lang');
-    const urlIn = params.get('in');
+    const urlLang = params.get('lang') as InputLanguage | null;
     const urlSample = params.get('sample');
 
     if (urlCode) {
-      const targetLang = urlLang === 'tinyasm' ? 'tinyasm' : 'tinyc';
-      const initIn = urlIn ?? '6';
+      const targetLang: InputLanguage =
+        urlLang === 'tinyasm' || urlLang === 'machine' ? urlLang : 'tinyc';
       setLang(targetLang);
-      setInputText(initIn);
       if (targetLang === 'tinyc') {
         setCCode(urlCode);
-        buildAndLoad('tinyc', urlCode, '', initIn, '');
-      } else {
+        buildAndLoad('tinyc', urlCode, '', '');
+      } else if (targetLang === 'tinyasm') {
         setAsmCode(urlCode);
-        buildAndLoad('tinyasm', cCode, urlCode, initIn, '');
+        buildAndLoad('tinyasm', '', urlCode, '');
+      } else {
+        setMacCode(urlCode);
+        buildAndLoad('machine', '', '', urlCode);
       }
       return;
     }
@@ -170,17 +171,16 @@ export const PlaygroundApp: React.FC = () => {
       SAMPLE_PROGRAMS.find((s) => s.id === urlSample) ?? SAMPLE_PROGRAMS[0];
     setSampleId(foundSample.id);
     setLang(foundSample.language);
-    const initIn = urlIn ?? String(foundSample.defaultInput);
-    const initQ = foundSample.inputQueue ? foundSample.inputQueue.join(', ') : '';
-    setInputText(initIn);
-    setQueueText(initQ);
 
     if (foundSample.language === 'tinyc') {
       setCCode(foundSample.code);
-      buildAndLoad('tinyc', foundSample.code, '', initIn, initQ);
-    } else {
+      buildAndLoad('tinyc', foundSample.code, '', '');
+    } else if (foundSample.language === 'tinyasm') {
       setAsmCode(foundSample.code);
-      buildAndLoad('tinyasm', cCode, foundSample.code, initIn, initQ);
+      buildAndLoad('tinyasm', '', foundSample.code, '');
+    } else {
+      setMacCode(foundSample.code);
+      buildAndLoad('machine', '', '', foundSample.code);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -190,30 +190,51 @@ export const PlaygroundApp: React.FC = () => {
     if (!found) return;
     setSampleId(found.id);
     setLang(found.language);
-    const initIn = String(found.defaultInput);
-    const initQ = found.inputQueue ? found.inputQueue.join(', ') : '';
-    setInputText(initIn);
-    setQueueText(initQ);
     setBreakpoints(new Set());
 
     if (found.language === 'tinyc') {
       setCCode(found.code);
-      buildAndLoad('tinyc', found.code, '', initIn, initQ);
-    } else {
+      buildAndLoad('tinyc', found.code, '', '');
+    } else if (found.language === 'tinyasm') {
       setAsmCode(found.code);
-      buildAndLoad('tinyasm', cCode, found.code, initIn, initQ);
+      buildAndLoad('tinyasm', '', found.code, '');
+    } else {
+      setMacCode(found.code);
+      buildAndLoad('machine', '', '', found.code);
     }
   };
 
+  const handleSwitchTab = (nextLang: InputLanguage) => {
+    if (nextLang === lang) return;
+    let nextAsm = asmCode;
+    let nextMac = macCode;
+
+    if (nextLang === 'tinyasm' && !nextAsm.trim() && compileRes?.asm) {
+      nextAsm = compileRes.asm;
+      setAsmCode(nextAsm);
+    }
+    if (nextLang === 'machine' && !nextMac.trim() && assembleRes?.machineCodeText) {
+      nextMac = assembleRes.machineCodeText;
+      setMacCode(nextMac);
+    }
+
+    setLang(nextLang);
+    buildAndLoad(nextLang, cCode, nextAsm, nextMac);
+  };
+
   const handleBuildClick = () => {
-    buildAndLoad(lang, cCode, asmCode, inputText, queueText);
-    showToast(lang === 'tinyc' ? 'コンパイル & メモリロード完了' : 'アセンブル & メモリロード完了');
+    buildAndLoad(lang, cCode, asmCode, macCode);
+    const labelMap: Record<InputLanguage, string> = {
+      tinyc: 'TINYC コンパイル → アセンブル → メモリロード完了',
+      tinyasm: 'TINYASM アセンブル → メモリロード完了',
+      machine: '機械語コードのメモリロード完了',
+    };
+    showToast(labelMap[lang]);
   };
 
   const handleReset = () => {
     setIsRunning(false);
     cpuRef.current.reset(true);
-    applyInputsToCpu(inputText, queueText);
     setSnapshot(cpuRef.current.getSnapshot());
   };
 
@@ -255,7 +276,6 @@ export const PlaygroundApp: React.FC = () => {
         return;
       }
 
-      // If multiple steps per tick needed for turbo speeds (> 60 Hz)
       const batch = speedHz > 60 ? Math.ceil(speedHz / 60) : 1;
       let latestSnap = cpu.getSnapshot();
 
@@ -263,11 +283,11 @@ export const PlaygroundApp: React.FC = () => {
         latestSnap =
           execMode === 'clock' ? cpu.stepClock(true) : cpu.stepInstruction();
         const checkAddr =
-          latestSnap.cs === CpuState.FETCHA ? latestSnap.pcout : latestSnap.currentInstrAddr;
+          latestSnap.cs === CpuState.FETCH ? latestSnap.pcout : latestSnap.currentInstrAddr;
         if (
           latestSnap.halted ||
           (breakpoints.has(checkAddr) &&
-            (execMode === 'instruction' || latestSnap.cs === CpuState.FETCHA))
+            (execMode === 'instruction' || latestSnap.cs === CpuState.FETCH))
         ) {
           setIsRunning(false);
           break;
@@ -278,31 +298,6 @@ export const PlaygroundApp: React.FC = () => {
 
     return () => window.clearInterval(timer);
   }, [isRunning, speedHz, execMode, breakpoints]);
-
-  // Update CPU input port live when user edits inputText / toggles switch bits
-  const handleInputChange = (newText: string) => {
-    setInputText(newText);
-    if (!queueText.trim()) {
-      cpuRef.current.setInput(parseInputNumber(newText));
-      setSnapshot(cpuRef.current.getSnapshot());
-    }
-  };
-
-  const handleQueueChange = (newQ: string) => {
-    setQueueText(newQ);
-    applyInputsToCpu(inputText, newQ);
-    setSnapshot(cpuRef.current.getSnapshot());
-  };
-
-  const handleToggleInputBit = (bit: number) => {
-    const cur = snapshot.inPort & 0xffff;
-    const toggled = (cur ^ (1 << bit)) & 0xffff;
-    setQueueText('');
-    setInputText(String(toSigned16(toggled)));
-    cpuRef.current.setInputQueue([]);
-    cpuRef.current.setInput(toggled);
-    setSnapshot(cpuRef.current.getSnapshot());
-  };
 
   const toggleBreakpoint = (addr: number) => {
     setBreakpoints((prev) => {
@@ -325,13 +320,15 @@ export const PlaygroundApp: React.FC = () => {
     return map;
   }, [assembleRes]);
 
-  // Determine highlighted address & editor active line
   const highlightedAddr =
-    snapshot.cs === CpuState.IDLE || snapshot.cs === CpuState.FETCHA
+    snapshot.cs === CpuState.IDLE || snapshot.cs === CpuState.FETCH
       ? snapshot.pcout
       : snapshot.currentInstrAddr;
 
   const activeEditorLine = useMemo(() => {
+    if (lang === 'machine') {
+      return macRes?.addrToLine[highlightedAddr] ?? null;
+    }
     if (!assembleRes) return null;
     const asmLine = assembleRes.addrToLine[highlightedAddr];
     if (!asmLine) return null;
@@ -340,7 +337,7 @@ export const PlaygroundApp: React.FC = () => {
       return compileRes.asmLineToC[asmLine];
     }
     return null;
-  }, [assembleRes, compileRes, highlightedAddr, lang]);
+  }, [lang, assembleRes, compileRes, macRes, highlightedAddr]);
 
   const editorDiagnostics = useMemo(() => {
     const list: { line: number; severity: 'error' | 'warning'; message: string }[] = [];
@@ -349,7 +346,7 @@ export const PlaygroundApp: React.FC = () => {
         list.push({ line: d.line, severity: d.severity, message: `[TINYC 行${d.line}] ${d.message}` });
       }
     }
-    if (assembleRes) {
+    if ((lang === 'tinyc' || lang === 'tinyasm') && assembleRes) {
       for (const d of assembleRes.diagnostics) {
         const mappedLine =
           lang === 'tinyc' && compileRes?.asmLineToC[d.line]
@@ -362,41 +359,80 @@ export const PlaygroundApp: React.FC = () => {
         });
       }
     }
+    if (lang === 'machine' && macRes) {
+      for (const d of macRes.diagnostics) {
+        list.push({
+          line: d.line,
+          severity: d.severity,
+          message: `[機械語 行${d.line}] ${d.message}`,
+        });
+      }
+    }
     return list;
-  }, [lang, compileRes, assembleRes]);
+  }, [lang, compileRes, assembleRes, macRes]);
 
   const errorLineNums = useMemo(
-    () =>
-      editorDiagnostics
-        .filter((d) => d.severity === 'error')
-        .map((d) => d.line),
+    () => editorDiagnostics.filter((d) => d.severity === 'error').map((d) => d.line),
     [editorDiagnostics]
   );
 
-  const handleSwitchToEditGeneratedAsm = () => {
-    if (!asmCode.trim()) return;
-    setLang('tinyasm');
-    buildAndLoad('tinyasm', cCode, asmCode, inputText, queueText);
-    showToast('生成されたTINYASMコードをエディタに読み込みました');
+  // Unified Trace Rows across TINYC / TINYASM / Machine Code
+  const traceRows: TraceRow[] = useMemo(() => {
+    if (lang === 'machine' && macRes) {
+      return macRes.entries.map((e) => ({
+        address: e.address,
+        initialWord: e.word,
+        text: e.comment ? `${disassembleWord(e.word)}  // ${e.comment}` : disassembleWord(e.word),
+      }));
+    }
+    if (assembleRes) {
+      return assembleRes.lines
+        .filter((l) => l.address !== null)
+        .map((l) => ({
+          address: l.address!,
+          initialWord: l.word ?? 0,
+          text: l.rawLine.replace(/^\s*[A-Za-z_]\w*\s*:/, '').trim(),
+        }));
+    }
+    return [];
+  }, [lang, assembleRes, macRes]);
+
+  const verilogMemText = assembleRes?.verilogMem ?? macRes?.verilogMem ?? '';
+  const standaloneVerilog = useMemo(
+    () => (verilogMemText ? generateStandaloneIverilog(verilogMemText) : ''),
+    [verilogMemText]
+  );
+
+  const handleDownloadVerilog = () => {
+    if (!standaloneVerilog) return;
+    const blob = new Blob([standaloneVerilog], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'tinycpu_sim.v';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast('tinycpu_sim.v をダウンロードしました (iverilog tinycpu_sim.v && vvp a.out)');
   };
 
   const handleShareUrl = () => {
     const url = new URL(window.location.href);
     url.searchParams.set('lang', lang);
     url.searchParams.set('mode', execMode);
-    url.searchParams.set('in', inputText);
-    url.searchParams.set('code', lang === 'tinyc' ? cCode : asmCode);
+    const activeCode = lang === 'tinyc' ? cCode : lang === 'tinyasm' ? asmCode : macCode;
+    url.searchParams.set('code', activeCode);
     url.searchParams.delete('sample');
     navigator.clipboard?.writeText(url.toString());
-    showToast('共有用URLをクリップボードにコピーしました');
+    showToast('プログラム共有URLをクリップボードにコピーしました');
   };
 
-  // RAM table rows
   const ramRows = useMemo(() => {
     const mem = cpuRef.current.mem;
     const rows: { addr: number; val: number; labels: string[] }[] = [];
     if (ramFilter === 'used') {
-      const maxProg = assembleRes ? assembleRes.words.length : 0;
+      const maxProg =
+        lang === 'machine'
+          ? macRes?.words.length ?? 0
+          : assembleRes?.words.length ?? 0;
       const seen = new Set<number>();
       for (let a = 0; a < Math.max(maxProg, 16); a++) {
         seen.add(a);
@@ -406,32 +442,35 @@ export const PlaygroundApp: React.FC = () => {
           seen.add(a);
         }
       }
-      const sorted = Array.from(seen).sort((x, y) => x - y);
-      for (const a of sorted) {
+      for (const a of Array.from(seen).sort((x, y) => x - y)) {
         rows.push({ addr: a, val: mem[a], labels: labelsByAddr.get(a) ?? [] });
       }
     } else {
-      const start = Math.max(0, Math.min(4032, parseInputNumber(ramBaseAddr) & 0xfff));
+      const start = Math.max(0, Math.min(4032, parseNum(ramBaseAddr) & 0xfff));
       for (let a = start; a < Math.min(4096, start + 64); a++) {
         rows.push({ addr: a, val: mem[a], labels: labelsByAddr.get(a) ?? [] });
       }
     }
     return rows;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot, assembleRes, ramFilter, ramBaseAddr, labelsByAddr]);
+  }, [snapshot, assembleRes, macRes, lang, ramFilter, ramBaseAddr, labelsByAddr]);
 
   const currentSample = SAMPLE_PROGRAMS.find((s) => s.id === sampleId);
+  const currentEditorValue =
+    lang === 'tinyc' ? cCode : lang === 'tinyasm' ? asmCode : macCode;
+
+  const loadedWordCount =
+    lang === 'machine' ? macRes?.entries.length ?? 0 : assembleRes?.words.length ?? 0;
 
   return (
     <div className="pg-root">
-      {/* Top Header & Navigation */}
+      {/* Top Bar */}
       <header className="pg-topbar">
         <div className="pg-brand">
-          <a href="/" className="pg-home-link" title="ドキュメントトップへ戻る">
-            ← TINYCPU Docs
-          </a>
-          <h1 className="pg-title">TINYCPU Playground</h1>
-          <span className="pg-badge">16-bit Stack Machine IDE &amp; Cycle Visualizer</span>
+          <h1 className="pg-title">TinyCPU Playground</h1>
+          <span className="pg-badge">
+            TINYC / TINYASM / 機械語 シミュレータ (iverilog アーキテクチャ準拠)
+          </span>
         </div>
 
         <div className="pg-top-actions">
@@ -444,11 +483,19 @@ export const PlaygroundApp: React.FC = () => {
             >
               {SAMPLE_PROGRAMS.map((s) => (
                 <option key={s.id} value={s.id}>
-                  [{s.language.toUpperCase()}] {s.title}
+                  [{s.language === 'machine' ? '機械語' : s.language.toUpperCase()}] {s.title}
                 </option>
               ))}
             </select>
           </label>
+
+          <button
+            type="button"
+            className="pg-btn pg-btn-secondary"
+            onClick={() => setShowRefModal((v) => !v)}
+          >
+            {showRefModal ? '✕ 早見表を閉じる' : '📖 命令セット・文法早見表'}
+          </button>
 
           <button type="button" className="pg-btn pg-btn-ghost" onClick={handleShareUrl}>
             URL共有
@@ -456,38 +503,89 @@ export const PlaygroundApp: React.FC = () => {
         </div>
       </header>
 
+      {/* Collapsible Quick Reference Drawer */}
+      {showRefModal && (
+        <section className="pg-ref-drawer">
+          <div className="pg-ref-grid">
+            <div>
+              <h3>機械語命令セット (9命令・各2クロック: FETCH → EXEC)</h3>
+              <table className="pg-mini-table">
+                <thead>
+                  <tr>
+                    <th>命令</th>
+                    <th>16進</th>
+                    <th>動作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td className="mono">HALT</td><td className="mono">0000</td><td>IDLEへ遷移し停止 (halt=1)</td></tr>
+                  <tr><td className="mono">PUSHI X</td><td className="mono">1XXX</td><td>12bit符号付き即値 X を符号拡張してプッシュ</td></tr>
+                  <tr><td className="mono">PUSH X</td><td className="mono">2XXX</td><td>メモリ X 番地の値をプッシュ</td></tr>
+                  <tr><td className="mono">POP X</td><td className="mono">3XXX</td><td>qtop をメモリ X 番地に書き込みポップ</td></tr>
+                  <tr><td className="mono">JMP X</td><td className="mono">4XXX</td><td>X 番地へ無条件分岐</td></tr>
+                  <tr><td className="mono">JZ X</td><td className="mono">5XXX</td><td>qtop==0 なら X 番地へ分岐（常にポップ）</td></tr>
+                  <tr><td className="mono">JNZ X</td><td className="mono">6XXX</td><td>qtop!=0 なら X 番地へ分岐（常にポップ）</td></tr>
+                  <tr><td className="mono">OUT</td><td className="mono">E000</td><td>qtop を outbuf0 に書き込みポップ</td></tr>
+                  <tr><td className="mono">OP f</td><td className="mono">F000+f</td><td>ALU演算 (ADD=F000..LT=F00F, NEG=F010..NOT=F012)</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div>
+              <h3>OP 演算コード (19種)</h3>
+              <p className="pg-ref-note">
+                2項演算 (<span className="mono">qnext op qtop</span>、ポップあり):<br />
+                <span className="mono">
+                  ADD(F000), SUB(F001), MUL(F002), SHL(F003), SHR(F004), BAND(F005), BOR(F006),
+                  BXOR(F007), AND(F008), OR(F009), EQ(F00A), NE(F00B), GE(F00C), LE(F00D),
+                  GT(F00E), LT(F00F)
+                </span>
+                <br /><br />
+                単項演算 (<span className="mono">op qtop</span>、ポップなし):<br />
+                <span className="mono">NEG(F010: -a), BNOT(F011: ~a), NOT(F012: !a)</span>
+              </p>
+
+              <h3>入力形式ガイド</h3>
+              <ul className="pg-ref-list">
+                <li><strong>TINYC:</strong> <span className="mono">if/else, while, do-while, goto, out(式); halt; int n=11;</span>（※ <span className="mono">int</span> 変数宣言は <span className="mono">halt;</span> の後に記述）</li>
+                <li><strong>TINYASM:</strong> <span className="mono">L1: PUSH N</span> / <span className="mono">PUSHI 1</span> / <span className="mono">N: 3</span></li>
+                <li><strong>機械語コード:</strong> <span className="mono">000:2007</span> 形式、16進羅列 (<span className="mono">2007 1001 ...</span>)、2進16bit、または <span className="mono">mem[12&apos;h000]=16&apos;h2007;</span> 形式に対応</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Main Control Ribbon */}
       <section className="pg-control-bar">
-        {/* Granularity Mode Switcher */}
         <div className="pg-mode-group">
-          <span className="pg-group-label">表示・実行モード:</span>
+          <span className="pg-group-label">ステップ粒度:</span>
           <div className="pg-segmented">
             <button
               type="button"
               className={execMode === 'instruction' ? 'active' : ''}
               onClick={() => setExecMode('instruction')}
-              title="1命令 (3〜4クロック) 単位でテンポよくステップ実行します"
+              title="1命令 (FETCH + EXEC = 2クロック) 単位で実行します"
             >
-              命令ステップモード
+              命令ステップ (2クロック/命令)
             </button>
             <button
               type="button"
               className={execMode === 'clock' ? 'active' : ''}
               onClick={() => setExecMode('clock')}
-              title="1クロック立ち上がりごとに IDLE→FETCHA→FETCHB→EXECA(→EXECB) と制御信号・バス遷移を観察します"
+              title="1クロックごとに IDLE → FETCH → EXEC の制御線とバス動作を観察します"
             >
-              クロック詳細モード
+              クロック詳細 (IDLE→FETCH→EXEC)
             </button>
           </div>
         </div>
 
-        {/* Transport Controls */}
         <div className="pg-transport">
           <button
             type="button"
             className="pg-btn pg-btn-secondary"
             onClick={handleReset}
-            title="CPUとRAMを初期ロード状態にリセットします"
+            title="CPUとRAMをロード直後の初期状態に戻します"
           >
             ⟲ Reset
           </button>
@@ -510,11 +608,6 @@ export const PlaygroundApp: React.FC = () => {
               else handleStepClock();
             }}
             disabled={snapshot.halted && snapshot.cs === CpuState.IDLE}
-            title={
-              execMode === 'clock'
-                ? '現在の命令が完了するまで進めます'
-                : '1クロックだけ細かく進めます'
-            }
           >
             {execMode === 'clock' ? '+1 命令完了まで' : '+1 クロック'}
           </button>
@@ -525,7 +618,7 @@ export const PlaygroundApp: React.FC = () => {
             onClick={() => setIsRunning((r) => !r)}
             disabled={snapshot.halted && !isRunning}
           >
-            {isRunning ? '⏸ Pause (一時停止)' : '▶ Run (連続実行)'}
+            {isRunning ? '⏸ Pause' : '▶ Run (連続実行)'}
           </button>
 
           <label className="pg-speed-ctrl">
@@ -540,7 +633,6 @@ export const PlaygroundApp: React.FC = () => {
           </label>
         </div>
 
-        {/* Status Metrics & Number Format */}
         <div className="pg-metrics">
           <span className="pg-metric-chip">
             Clock: <strong>{snapshot.clockCount}</strong>
@@ -576,31 +668,30 @@ export const PlaygroundApp: React.FC = () => {
 
       {/* 3-Column Workspace */}
       <main className="pg-grid">
-        {/* ================= LEFT COLUMN: EDITOR ================= */}
+        {/* ================= LEFT COLUMN: 3-MODE EDITOR ================= */}
         <section className="pg-panel pg-panel-editor">
           <div className="pg-panel-header">
             <div className="pg-tabs">
               <button
                 type="button"
                 className={lang === 'tinyc' ? 'active' : ''}
-                onClick={() => {
-                  setLang('tinyc');
-                  buildAndLoad('tinyc', cCode, asmCode, inputText, queueText);
-                }}
+                onClick={() => handleSwitchTab('tinyc')}
               >
-                TINYC (コンパイラ)
+                1. TINYC
               </button>
               <button
                 type="button"
                 className={lang === 'tinyasm' ? 'active' : ''}
-                onClick={() => {
-                  const targetAsm = asmCode || compileRes?.asm || '';
-                  setAsmCode(targetAsm);
-                  setLang('tinyasm');
-                  buildAndLoad('tinyasm', cCode, targetAsm, inputText, queueText);
-                }}
+                onClick={() => handleSwitchTab('tinyasm')}
               >
-                TINYASM (アセンブラ)
+                2. TINYASM
+              </button>
+              <button
+                type="button"
+                className={lang === 'machine' ? 'active' : ''}
+                onClick={() => handleSwitchTab('machine')}
+              >
+                3. 機械語コード
               </button>
             </div>
 
@@ -608,16 +699,33 @@ export const PlaygroundApp: React.FC = () => {
               type="button"
               className="pg-btn pg-btn-accent"
               onClick={handleBuildClick}
-              title="Ctrl+Enter / Cmd+Enter でも実行できます"
+              title="Ctrl+Enter / Cmd+Enter でもロードできます"
             >
-              {lang === 'tinyc' ? '⚡ コンパイル & ロード' : '⚡ アセンブル & ロード'}
+              {lang === 'tinyc'
+                ? '⚡ コンパイル & ロード'
+                : lang === 'tinyasm'
+                ? '⚡ アセンブル & ロード'
+                : '⚡ 機械語をロード'}
             </button>
+          </div>
+
+          <div className="pg-editor-hint">
+            {lang === 'tinyc' &&
+              'C言語風プログラムを入力（初期値は halt; の後ろに int n=11; のように記述）'}
+            {lang === 'tinyasm' &&
+              'TINYASM アセンブリ言語を入力（ラベル定義 L1: やデータ定義 N: 3 に対応）'}
+            {lang === 'machine' &&
+              '機械語を直接入力（000:2007 形式、16進/2進の羅列、または mem[12\'h000]=16\'h2007; 形式）'}
           </div>
 
           <div className="pg-editor-body">
             <CodeEditor
-              value={lang === 'tinyc' ? cCode : asmCode}
-              onChange={(val) => (lang === 'tinyc' ? setCCode(val) : setAsmCode(val))}
+              value={currentEditorValue}
+              onChange={(val) => {
+                if (lang === 'tinyc') setCCode(val);
+                else if (lang === 'tinyasm') setAsmCode(val);
+                else setMacCode(val);
+              }}
               language={lang}
               activeLine={activeEditorLine}
               errorLines={errorLineNums}
@@ -625,27 +733,73 @@ export const PlaygroundApp: React.FC = () => {
             />
           </div>
 
+          {/* Pipeline Intermediate Output Preview (when in TINYC or TINYASM) */}
           {lang === 'tinyc' && compileRes?.success && (
             <div className="pg-generated-asm-preview">
               <div className="pg-sub-header">
-                <span>コンパイル結果 (生成された TINYASM コード)</span>
-                <button
-                  type="button"
-                  className="pg-link-btn"
-                  onClick={handleSwitchToEditGeneratedAsm}
-                >
-                  TINYASMタブで直接編集 →
-                </button>
+                <div className="pg-mini-tabs">
+                  <button
+                    type="button"
+                    className={previewSubTab === 'asm' ? 'active' : ''}
+                    onClick={() => setPreviewSubTab('asm')}
+                  >
+                    生成 TINYASM
+                  </button>
+                  <button
+                    type="button"
+                    className={previewSubTab === 'mac' ? 'active' : ''}
+                    onClick={() => setPreviewSubTab('mac')}
+                  >
+                    生成 機械語コード
+                  </button>
+                </div>
+                {previewSubTab === 'asm' ? (
+                  <button
+                    type="button"
+                    className="pg-link-btn"
+                    onClick={() => handleSwitchTab('tinyasm')}
+                  >
+                    TINYASMタブで編集 →
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="pg-link-btn"
+                    onClick={() => handleSwitchTab('machine')}
+                  >
+                    機械語タブで編集 →
+                  </button>
+                )}
               </div>
-              <pre className="pg-asm-readonly">{compileRes.asm}</pre>
+              <pre className="pg-asm-readonly">
+                {previewSubTab === 'asm'
+                  ? compileRes.asm
+                  : assembleRes?.machineCodeText ?? ''}
+              </pre>
             </div>
           )}
 
-          {/* Diagnostics Box */}
+          {lang === 'tinyasm' && assembleRes?.success && (
+            <div className="pg-generated-asm-preview">
+              <div className="pg-sub-header">
+                <span>生成された機械語コード</span>
+                <button
+                  type="button"
+                  className="pg-link-btn"
+                  onClick={() => handleSwitchTab('machine')}
+                >
+                  機械語タブで直接編集 →
+                </button>
+              </div>
+              <pre className="pg-asm-readonly">{assembleRes.machineCodeText}</pre>
+            </div>
+          )}
+
+          {/* Diagnostics */}
           <div className="pg-diagnostics">
             {editorDiagnostics.length === 0 ? (
               <div className="pg-diag-ok">
-                ✓ エラーなし（{assembleRes?.words.length ?? 0} ワード / 4096 ワード使用）
+                ✓ ロード完了（{loadedWordCount} ワード / 4096 ワード）
               </div>
             ) : (
               editorDiagnostics.map((d, i) => (
@@ -661,7 +815,7 @@ export const PlaygroundApp: React.FC = () => {
           </div>
         </section>
 
-        {/* ================= MIDDLE COLUMN: MACHINE TRACE & RAM ================= */}
+        {/* ================= MIDDLE COLUMN: TRACE, RAM, IVERILOG ================= */}
         <section className="pg-panel pg-panel-middle">
           <div className="pg-panel-header">
             <div className="pg-tabs">
@@ -670,7 +824,7 @@ export const PlaygroundApp: React.FC = () => {
                 className={middleTab === 'trace' ? 'active' : ''}
                 onClick={() => setMiddleTab('trace')}
               >
-                機械語トレース
+                メモリ &amp; 実行トレース
               </button>
               <button
                 type="button"
@@ -681,10 +835,10 @@ export const PlaygroundApp: React.FC = () => {
               </button>
               <button
                 type="button"
-                className={middleTab === 'listing' ? 'active' : ''}
-                onClick={() => setMiddleTab('listing')}
+                className={middleTab === 'iverilog' ? 'active' : ''}
+                onClick={() => setMiddleTab('iverilog')}
               >
-                tinyasm / mac2mem
+                iverilog / リスト出力
               </button>
             </div>
           </div>
@@ -692,54 +846,52 @@ export const PlaygroundApp: React.FC = () => {
           {middleTab === 'trace' && (
             <div className="pg-table-scroll">
               <div className="pg-trace-hint">
-                行クリックでブレークポイント (●) を設定できます。現在位置がハイライトされます。
+                行クリックでブレークポイント (🔴) 設定。変数の現在値もリアルタイム更新されます。
               </div>
               <table className="pg-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '30px' }}>BP</th>
-                    <th style={{ width: '58px' }}>番地</th>
-                    <th style={{ width: '68px' }}>機械語</th>
+                    <th style={{ width: '28px' }}>BP</th>
+                    <th style={{ width: '54px' }}>番地</th>
+                    <th style={{ width: '64px' }}>機械語</th>
                     <th>ラベル / 命令・データ</th>
-                    <th style={{ width: '64px' }}>現在値</th>
+                    <th style={{ width: '64px' }}>10進値</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(assembleRes?.lines ?? [])
-                    .filter((l) => l.address !== null)
-                    .map((line) => {
-                      const addr = line.address!;
-                      const isCur = addr === highlightedAddr;
-                      const hasBp = breakpoints.has(addr);
-                      const liveWord = cpuRef.current.mem[addr] ?? line.word ?? 0;
-                      const lbls = labelsByAddr.get(addr);
-                      const wasModified = snapshot.lastModifiedRamAddr === addr;
+                  {traceRows.map((row) => {
+                    const addr = row.address;
+                    const isCur = addr === highlightedAddr;
+                    const hasBp = breakpoints.has(addr);
+                    const liveWord = cpuRef.current.mem[addr] ?? row.initialWord;
+                    const lbls = labelsByAddr.get(addr);
+                    const wasModified = snapshot.lastModifiedRamAddr === addr;
 
-                      return (
-                        <tr
-                          key={addr}
-                          onClick={() => toggleBreakpoint(addr)}
-                          className={`${isCur ? 'row-active-pc' : ''} ${
-                            wasModified ? 'row-ram-modified' : ''
-                          }`}
-                        >
-                          <td className="bp-cell">{hasBp ? '🔴' : '·'}</td>
-                          <td className="mono">
-                            {addr.toString(16).toUpperCase().padStart(3, '0')}
-                          </td>
-                          <td className="mono">
-                            {liveWord.toString(16).toUpperCase().padStart(4, '0')}
-                          </td>
-                          <td className="mono asm-col">
-                            {lbls && lbls.length > 0 && (
-                              <span className="lbl-tag">{lbls.join(', ')}:</span>
-                            )}{' '}
-                            {line.rawLine.replace(/^\s*[A-Za-z_]\w*\s*:/, '').trim()}
-                          </td>
-                          <td className="mono val-col">{toSigned16(liveWord)}</td>
-                        </tr>
-                      );
-                    })}
+                    return (
+                      <tr
+                        key={addr}
+                        onClick={() => toggleBreakpoint(addr)}
+                        className={`${isCur ? 'row-active-pc' : ''} ${
+                          wasModified ? 'row-ram-modified' : ''
+                        }`}
+                      >
+                        <td className="bp-cell">{hasBp ? '🔴' : '·'}</td>
+                        <td className="mono">
+                          {addr.toString(16).toUpperCase().padStart(3, '0')}
+                        </td>
+                        <td className="mono">
+                          {liveWord.toString(16).toUpperCase().padStart(4, '0')}
+                        </td>
+                        <td className="mono asm-col">
+                          {lbls && lbls.length > 0 && (
+                            <span className="lbl-tag">{lbls.join(', ')}:</span>
+                          )}{' '}
+                          {row.text}
+                        </td>
+                        <td className="mono val-col">{toSigned16(liveWord)}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -815,51 +967,82 @@ export const PlaygroundApp: React.FC = () => {
             </div>
           )}
 
-          {middleTab === 'listing' && (
+          {middleTab === 'iverilog' && (
             <div className="pg-listing-pane">
               <div className="pg-listing-block">
                 <div className="pg-sub-header">
-                  <span>tinyasm アセンブル結果</span>
+                  <span>ram.v メモリ初期値記述 (initial ブロック用)</span>
                   <button
                     type="button"
                     className="pg-link-btn"
                     onClick={() => {
-                      navigator.clipboard?.writeText(assembleRes?.listing ?? '');
-                      showToast('アセンブル結果をコピーしました');
+                      navigator.clipboard?.writeText(verilogMemText);
+                      showToast('ram.v 初期値コードをコピーしました');
                     }}
                   >
                     コピー
                   </button>
                 </div>
-                <pre>{assembleRes?.listing ?? ''}</pre>
+                <pre>{verilogMemText}</pre>
               </div>
 
               <div className="pg-listing-block">
                 <div className="pg-sub-header">
-                  <span>mac2mem 出力 (ram.v 初期化用 Verilog 記述)</span>
-                  <button
-                    type="button"
-                    className="pg-link-btn"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(assembleRes?.verilogMem ?? '');
-                      showToast('Verilog メモリ初期化コードをコピーしました');
-                    }}
-                  >
-                    コピー
-                  </button>
+                  <span>iverilog 単体実行用ファイル (tinycpu + ram + tinycpu_tb)</span>
+                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    <button
+                      type="button"
+                      className="pg-link-btn"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(standaloneVerilog);
+                        showToast('iverilog 用 Verilog コード一式をコピーしました');
+                      }}
+                    >
+                      コピー
+                    </button>
+                    <button
+                      type="button"
+                      className="pg-link-btn"
+                      onClick={handleDownloadVerilog}
+                    >
+                      .v ダウンロード
+                    </button>
+                  </div>
                 </div>
-                <pre>{assembleRes?.verilogMem ?? ''}</pre>
+                <pre>{standaloneVerilog}</pre>
               </div>
+
+              {assembleRes && (
+                <div className="pg-listing-block">
+                  <div className="pg-sub-header">
+                    <span>tinyasm アセンブルリスト</span>
+                    <button
+                      type="button"
+                      className="pg-link-btn"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(assembleRes.listing);
+                        showToast('tinyasm アセンブルリストをコピーしました');
+                      }}
+                    >
+                      コピー
+                    </button>
+                  </div>
+                  <pre>{assembleRes.listing}</pre>
+                </div>
+              )}
             </div>
           )}
         </section>
 
-        {/* ================= RIGHT COLUMN: CPU VISUALIZER, STACK, I/O ================= */}
+        {/* ================= RIGHT COLUMN: CPU VISUALIZER, OUT, STACK, SIGNALS ================= */}
         <section className="pg-panel pg-panel-visualizer">
           <div className="pg-panel-header">
-            <span className="pg-section-title">TINYCPU 内部回路 &amp; データバス動作</span>
+            <span className="pg-section-title">
+              TinyCPU データパス &amp; 制御線ビジュアライザ
+            </span>
             <span className="pg-pc-summary mono">
-              PC={formatVal12(snapshot.pcout, 'hex')} | IR={formatVal16(snapshot.irout, 'hex')}
+              pcout={formatVal12(snapshot.pcout, 'hex')} | irout=
+              {formatVal16(snapshot.irout, 'hex')}
             </span>
           </div>
 
@@ -869,91 +1052,46 @@ export const PlaygroundApp: React.FC = () => {
             labelsByAddr={labelsByAddr}
           />
 
-          {/* I/O Panel (FPGA Board Switches & Virtual LCD) */}
-          <div className="pg-io-grid">
-            {/* IN Port */}
+          {/* Output Buffer (outbuf0) & Output Stream */}
+          <div className="pg-out-panel">
             <div className="pg-subcard">
-              <div className="pg-subcard-title">入力ポート (IN 命令)</div>
-              <div className="pg-in-row">
-                <label>
-                  現在値:
-                  <input
-                    type="text"
-                    value={inputText}
-                    onChange={(e) => handleInputChange(e.target.value)}
-                    className="pg-input-sm"
-                    placeholder="例: 6 または 0x0006"
-                  />
-                </label>
-                <span className="mono pg-in-hex">
-                  ({formatVal16(snapshot.inPort, 'hex')})
-                </span>
-              </div>
-
-              <label className="pg-queue-label">
-                連続入力キュー (カンマ区切り・任意):
-                <input
-                  type="text"
-                  value={queueText}
-                  onChange={(e) => handleQueueChange(e.target.value)}
-                  className="pg-input-full"
-                  placeholder="複数回 IN を呼ぶ場合 (例: 48, 18)"
-                />
-              </label>
-
-              <div className="pg-dip-switches" title="クリックで各ビットをON/OFFできます">
-                {Array.from({ length: 8 }, (_, idx) => 7 - idx).map((bit) => {
-                  const on = ((snapshot.inPort >>> bit) & 1) === 1;
-                  return (
-                    <button
-                      key={bit}
-                      type="button"
-                      onClick={() => handleToggleInputBit(bit)}
-                      className={`dip-btn ${on ? 'on' : ''}`}
-                    >
-                      <span>b{bit}</span>
-                      <strong>{on ? '1' : '0'}</strong>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* OUT Port & LCD */}
-            <div className="pg-subcard">
-              <div className="pg-subcard-title">出力バッファ obuf0 (OUT 命令 / LCD)</div>
-              <div className="pg-lcd-screen">
-                <div className="pg-lcd-main">
-                  <span>OUT:</span>
-                  <strong>{toSigned16(snapshot.out)}</strong>
-                  <small>({formatVal16(snapshot.out, 'hex')})</small>
+              <div className="pg-out-header-row">
+                <div className="pg-subcard-title" style={{ marginBottom: 0 }}>
+                  出力バッファ outbuf0 (OUT 命令)
                 </div>
-                <div className="pg-lcd-sub mono">
-                  PC:{snapshot.pcout.toString(16).toUpperCase().padStart(3, '0')}{' '}
-                  IR:{snapshot.irout.toString(16).toUpperCase().padStart(4, '0')}{' '}
-                  TOP:{snapshot.qtop.toString(16).toUpperCase().padStart(4, '0')}
+                <div className="pg-lcd-inline mono">
+                  <span>out = </span>
+                  <strong>{toSigned16(snapshot.out)}</strong>
+                  <small>
+                    ({formatVal16(snapshot.out, 'hex')} /{' '}
+                    {(snapshot.out & 0xffff).toString(2).padStart(16, '0')})
+                  </small>
                 </div>
               </div>
 
               <div className="pg-out-history">
                 <span className="pg-out-hist-label">
-                  出力履歴 ({snapshot.outHistory.length} 件):
+                  OUT 出力履歴 ({snapshot.outHistory.length} 件):
                 </span>
                 <div className="pg-out-chips">
                   {snapshot.outHistory.length === 0 ? (
-                    <span className="pg-muted">まだ OUT 出力はありません</span>
+                    <span className="pg-muted">
+                      まだ OUT 命令は実行されていません（Step または Run を押してください）
+                    </span>
                   ) : (
                     snapshot.outHistory.map((item, idx) => (
                       <span
                         key={idx}
                         className="pg-out-chip"
-                        title={`Clock ${item.clock}, PC=0x${item.pc
+                        title={`Clock ${item.clock}, 命令#${item.instructionCount}, PC=0x${item.pc
                           .toString(16)
                           .toUpperCase()
                           .padStart(3, '0')}, Hex=${formatVal16(item.value, 'hex')}`}
                       >
                         {numFormat === 'hex'
                           ? formatVal16(item.value, 'hex')
+                          : numFormat === 'bin'
+                          ? formatVal16(item.value, 'bin')
                           : toSigned16(item.value)}
                       </span>
                     ))
@@ -963,12 +1101,12 @@ export const PlaygroundApp: React.FC = () => {
             </div>
           </div>
 
-          {/* Bottom Split: 8-Stage Hardware Stack & 17 Control Signals */}
+          {/* Bottom Split: 4-Stage Stack & 15 Control Lines */}
           <div className="pg-hw-details-grid">
-            {/* 8-element Stack */}
+            {/* 4-element Stack (q[0:3]) */}
             <div className="pg-subcard">
               <div className="pg-subcard-title">
-                8段データスタック (stack0: q[0]〜q[7])
+                演算スタック stack0 (4段: q[0]〜q[3])
               </div>
               <div className="pg-stack-list">
                 {snapshot.stack.map((val, idx) => {
@@ -991,9 +1129,9 @@ export const PlaygroundApp: React.FC = () => {
               </div>
             </div>
 
-            {/* 17 Control Signals */}
+            {/* 15 Control Signals */}
             <div className="pg-subcard">
-              <div className="pg-subcard-title">制御信号デコーダ (17 signals)</div>
+              <div className="pg-subcard-title">TinyCPU の制御線 (全15本)</div>
               <div className="pg-signals-groups">
                 {SIGNAL_GROUPS.map((grp) => (
                   <div key={grp.title} className="pg-sig-group">

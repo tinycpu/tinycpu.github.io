@@ -1,4 +1,4 @@
-// TINYC Compiler faithfully implementing tinyc.l + tinyc.y (plus tinyc2.y compound assignments & ternary operator)
+// TINYC Compiler for Slide/iverilog TinyCPU (tinyc.l + tinyc.y + tinyc2.y, without external IN port)
 
 export interface CompilerDiagnostic {
   line: number;
@@ -10,7 +10,7 @@ export interface CompilerDiagnostic {
 export interface CompileResult {
   success: boolean;
   asm: string;
-  asmLineToC: Record<number, number>; // 1-based ASM line -> 1-based TINYC line
+  asmLineToC: Record<number, number>;
   diagnostics: CompilerDiagnostic[];
 }
 
@@ -40,7 +40,7 @@ type TokenType =
 interface Token {
   type: TokenType;
   value: string;
-  labelId?: number; // Matches yylval.n = ++n in tinyc.l for DO, IF, WHILE, '?'
+  labelId?: number;
   line: number;
   column: number;
 }
@@ -80,13 +80,11 @@ function tokenizeTinyC(source: string, diagnostics: CompilerDiagnostic[]): Token
     const ch = source[pos];
     const next = source[pos + 1];
 
-    // Whitespace
     if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
       advance(1);
       continue;
     }
 
-    // Line comment //
     if (ch === '/' && next === '/') {
       while (pos < source.length && source[pos] !== '\n') {
         advance(1);
@@ -94,7 +92,6 @@ function tokenizeTinyC(source: string, diagnostics: CompilerDiagnostic[]): Token
       continue;
     }
 
-    // Block comment /* ... */
     if (ch === '/' && next === '*') {
       const startLine = line;
       const startCol = col;
@@ -122,7 +119,6 @@ function tokenizeTinyC(source: string, diagnostics: CompilerDiagnostic[]): Token
     const startLine = line;
     const startCol = col;
 
-    // 2-character operators matching tinyc.l
     const two = ch + (next ?? '');
     if (two === '&&') {
       tokens.push({ type: 'AND', value: '&&', line: startLine, column: startCol });
@@ -165,7 +161,6 @@ function tokenizeTinyC(source: string, diagnostics: CompilerDiagnostic[]): Token
       continue;
     }
 
-    // Number [0-9]+
     if (ch >= '0' && ch <= '9') {
       let numStr = '';
       while (pos < source.length && source[pos] >= '0' && source[pos] <= '9') {
@@ -176,7 +171,6 @@ function tokenizeTinyC(source: string, diagnostics: CompilerDiagnostic[]): Token
       continue;
     }
 
-    // Identifier / Keyword [a-zA-Z_][a-zA-Z0-9_]*
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_') {
       let id = '';
       while (
@@ -200,7 +194,6 @@ function tokenizeTinyC(source: string, diagnostics: CompilerDiagnostic[]): Token
       continue;
     }
 
-    // Ternary '?' gets label counter in tinyc2.y
     if (ch === '?') {
       tokens.push({
         type: 'CHAR',
@@ -213,7 +206,6 @@ function tokenizeTinyC(source: string, diagnostics: CompilerDiagnostic[]): Token
       continue;
     }
 
-    // Single character token
     tokens.push({ type: 'CHAR', value: ch, line: startLine, column: startCol });
     advance(1);
   }
@@ -297,7 +289,6 @@ export function compileTinyC(source: string): CompileResult {
   const parseStatement = () => {
     const t = peek();
 
-    // intdef: INT intlist ';'
     if (t.type === 'INT') {
       const intTok = consume();
       if (!sawHalt && intBeforeHaltLine === null) {
@@ -316,7 +307,6 @@ export function compileTinyC(source: string): CompileResult {
       sawExecAfterInt = true;
     }
 
-    // goto: GOTO NAME ';'
     if (t.type === 'GOTO') {
       const g = consume();
       const target = expectType('NAME', 'ジャンプ先ラベル名');
@@ -325,7 +315,6 @@ export function compileTinyC(source: string): CompileResult {
       return;
     }
 
-    // halt: HALT ';'
     if (t.type === 'HALT') {
       const h = consume();
       expectChar(';');
@@ -334,7 +323,6 @@ export function compileTinyC(source: string): CompileResult {
       return;
     }
 
-    // out: OUT '(' expr ')' ';'
     if (t.type === 'OUT') {
       const o = consume();
       expectChar('(');
@@ -345,7 +333,6 @@ export function compileTinyC(source: string): CompileResult {
       return;
     }
 
-    // if: IF '(' expr ')' '{' statements '}' [ELSE '{' statements '}']
     if (t.type === 'IF') {
       const ifTok = consume();
       const id = ifTok.labelId ?? 1;
@@ -371,7 +358,6 @@ export function compileTinyC(source: string): CompileResult {
       return;
     }
 
-    // while: WHILE '(' expr ')' '{' statements '}'
     if (t.type === 'WHILE') {
       const wTok = consume();
       const id = wTok.labelId ?? 1;
@@ -388,7 +374,6 @@ export function compileTinyC(source: string): CompileResult {
       return;
     }
 
-    // do: DO '{' statements '}' WHILE '(' expr ')' ';'
     if (t.type === 'DO') {
       const dTok = consume();
       const id = dTok.labelId ?? 1;
@@ -405,7 +390,6 @@ export function compileTinyC(source: string): CompileResult {
       return;
     }
 
-    // label: NAME ':' OR assign: NAME (= | += | -= | *= | <<= | >>= | &= | |= | ^=) expr ';'
     if (t.type === 'NAME') {
       const nameTok = consume();
       if (isChar(':')) {
@@ -422,7 +406,6 @@ export function compileTinyC(source: string): CompileResult {
         return;
       }
 
-      // tinyc2.y compound assignment operators: +=, -=, *=, &=, |=, ^=, <<=, >>=
       const compoundMap: Record<string, string> = {
         '+': 'ADD',
         '-': 'SUB',
@@ -431,9 +414,9 @@ export function compileTinyC(source: string): CompileResult {
         '|': 'BOR',
         '^': 'BXOR',
       };
-      if (t.type === 'NAME' && peek().type === 'CHAR' && compoundMap[peek().value] && isChar('=', 1)) {
+      if (peek().type === 'CHAR' && compoundMap[peek().value] && isChar('=', 1)) {
         const opChar = consume().value;
-        consume(); // '='
+        consume();
         emit(`\tPUSH ${nameTok.value}`, nameTok.line);
         parseExpr();
         expectChar(';');
@@ -443,7 +426,7 @@ export function compileTinyC(source: string): CompileResult {
       }
       if ((peek().type === 'SHL' || peek().type === 'SHR') && isChar('=', 1)) {
         const shiftTok = consume();
-        consume(); // '='
+        consume();
         emit(`\tPUSH ${nameTok.value}`, nameTok.line);
         parseExpr();
         expectChar(';');
@@ -482,20 +465,6 @@ export function compileTinyC(source: string): CompileResult {
       emit(`${nameTok.value}: 0`, nameTok.line);
     }
   };
-
-  // Expression parser following exact precedence & associativity of tinyc.y / tinyc2.y:
-  // 12 (lowest): ?: (right)
-  // 11: || (left)
-  // 10: && (left)
-  // 9:  |  (left)
-  // 8:  ^  (left)
-  // 7:  &  (left)
-  // 6:  == != (left)
-  // 5:  >= <= > < (left)
-  // 4:  << >> (left)
-  // 3:  + - (left)
-  // 2:  * (left)
-  // 1 (highest): ! ~ unary- (right)
 
   const parseExpr = () => parseTernary();
 
@@ -570,12 +539,7 @@ export function compileTinyC(source: string): CompileResult {
 
   const parseRelational = () => {
     parseShift();
-    while (
-      peek().type === 'GE' ||
-      peek().type === 'LE' ||
-      isChar('<') ||
-      isChar('>')
-    ) {
+    while (peek().type === 'GE' || peek().type === 'LE' || isChar('<') || isChar('>')) {
       const op = consume();
       parseShift();
       if (op.type === 'GE') emit('\tGE', op.line);
@@ -647,9 +611,13 @@ export function compileTinyC(source: string): CompileResult {
       return;
     }
     if (t.type === 'IN') {
-      consume();
-      emit('\tIN', t.line);
-      return;
+      const inTok = consume();
+      throw {
+        line: inTok.line,
+        column: inTok.column,
+        message:
+          'この TinyCPU (iverilog版) には in 入力命令はありません。変数の初期値は halt; の後に int n = 11; のように記述してください。',
+      };
     }
     if (isChar('(')) {
       consume();

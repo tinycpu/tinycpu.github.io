@@ -4,6 +4,7 @@ import { EditorState, StateEffect, StateField, Compartment } from '@codemirror/s
 import { EditorView, Decoration, keymap, type DecorationSet } from '@codemirror/view';
 import { cpp } from '@codemirror/lang-cpp';
 import { oneDark } from '@codemirror/theme-one-dark';
+import type { InputLanguage } from '../../core/samples';
 
 const setHighlightLines = StateEffect.define<{
   activeLine: number | null;
@@ -23,7 +24,11 @@ const lineHighlightField = StateField.define<DecorationSet>({
       if (e.is(setHighlightLines)) {
         const builder: { from: number; deco: Decoration }[] = [];
         const doc = tr.state.doc;
-        if (e.value.activeLine !== null && e.value.activeLine >= 1 && e.value.activeLine <= doc.lines) {
+        if (
+          e.value.activeLine !== null &&
+          e.value.activeLine >= 1 &&
+          e.value.activeLine <= doc.lines
+        ) {
           const lineInfo = doc.line(e.value.activeLine);
           builder.push({ from: lineInfo.from, deco: activeLineDeco });
         }
@@ -45,7 +50,7 @@ const lineHighlightField = StateField.define<DecorationSet>({
 interface CodeEditorProps {
   value: string;
   onChange: (val: string) => void;
-  language: 'tinyc' | 'tinyasm';
+  language: InputLanguage;
   activeLine: number | null;
   errorLines: number[];
   onBuildShortcut?: () => void;
@@ -107,7 +112,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync external value changes (e.g. loading a sample program)
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -119,7 +123,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
   }, [value]);
 
-  // Sync language compartment
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -128,7 +131,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     });
   }, [language]);
 
-  // Sync active execution line & error lines
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;

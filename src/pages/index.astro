@@ -1,0 +1,20 @@
+---
+import { PlaygroundApp } from '../components/playground/PlaygroundApp';
+import '../components/playground/playground.css';
+---
+
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TinyCPU Playground — TINYC / TINYASM / 機械語 シミュレータ</title>
+    <meta
+      name="description"
+      content="ブラウザ上でTINYC・TINYASMアセンブリ言語・機械語コードを入力し、TinyCPU（3状態・2クロック実行・iverilog準拠アーキテクチャ）の内部回路・バス・スタックの動きを観察できるシミュレータ。"
+    />
+  </head>
+  <body style="margin: 0; background: #0b1120;">
+    <PlaygroundApp client:only="react" />
+  </body>
+</html>

@@ -1,29 +1,23 @@
-# tinycpu.github.io — TinyCPU Playground
+# tinycpu.github.io — TinyCPU & Verilog (iverilog / VCD) Playground
 
-授業資料・書籍『プログラムがコンピュータで動く仕組み』（`iverilog` シミュレーション版アーキテクチャ）に準拠した **TinyCPU シミュレータ & TINYC / TINYASM / 機械語 Playground** です。
+授業資料・書籍『プログラムがコンピュータで動く仕組み』に準拠した **TinyCPU データパスシミュレータ** および **ブラウザ内 `iverilog` + GTKWave風タイミングチャート（VCD波形ビューア）Playground** です。
 
 - **公開URL**: https://tinycpu.github.io/
+- **Verilog & 波形ビューア直リンク**: https://tinycpu.github.io/?tab=verilog
 
-## 特徴
+## 2つの統合プレイグラウンド
 
-1. **3種類のプログラム入力モード**
-   - **TINYC（C言語風プログラム）**: `if/else`, `while`, `do-while`, `goto`, `out(式);`, `halt;`, `int n=11;` をコンパイル → アセンブル → メモリへロード。
-   - **TINYASM（アセンブリ言語）**: ラベル解決付き2パスアセンブラにより機械語へ変換・ロード。
-   - **機械語コード直接入力**: `000:2007` 形式（複数列も可）、16進/2進数の羅列、または `mem[12'h000] = 16'h2007;`（Verilog `ram.v` 初期化形式）を直接メモリへロードして実行可能。
-2. **授業スライド準拠の TinyCPU ビジュアライザ**
-   - **3状態ステートマシン (`state0`)**: `IDLE (2'b00)` → `FETCH (2'b01)` → `EXEC (2'b10)`（全命令2クロック実行）。
-   - **非同期読み出し・同期書き込みメモリ (`ram0`)**: 4096 × 16ビット（`assign q = mem[addr];`）。
-   - **4段演算スタック (`stack0`)**: `q[0] (qtop)` 〜 `q[3]` + 16ビット符号付き `alu0`（全19演算）。
-   - **制御線15本の可視化**: `pcinc`, `abus2pc`, `dbus2ir`, `halt`, `dbus2stack`, `push`, `pop`, `dbus2ram`, `dbus2out`, `pc2abus`, `ir2abus`, `ram2dbus`, `ir2dbus`, `stack2dbus`, `alu2dbus` と `abus` / `dbus` のデータフローをアニメーション表示。
-   - **命令ステップモード**（2クロック＝1命令単位）と **クロック詳細モード**（1クロック単位）をワンクリックで切り替え可能。
-3. **`iverilog` 連携出力**
-   - 現在のプログラムを埋め込んだ `ram.v` 初期値コード、および単体でそのまま `iverilog tinycpu_sim.v && vvp a.out` として実行できる Verilog ファイル出力機能を搭載。
+### 1. TinyCPU シミュレータ (`TINYC` / `TINYASM` / `機械語`)
+- **3種類の入力モード**: C言語風 `TINYC`、アセンブリ言語 `TINYASM`、機械語コード直接入力（`000:2007` 形式・16進/2進羅列・`mem[12'h000]=16'h2007;` 形式）に対応。
+- **授業スライド準拠のデータパス可視化**: 3状態（`IDLE → FETCH → EXEC`、全命令2クロック）・非同期読み出し4096語RAM・4段演算スタック・制御線15本と `abus` / `dbus` の動きをアニメーション表示。
+- **ワンクリック `iverilog` 連携**: 「**⚡ iverilog & 波形で見る →**」ボタンで、作成したプログラムを `ram.v` の `initial` ブロックに自動設定し、ブラウザ内の本物の `iverilog` でシミュレーション＆波形表示できます。
 
-## ローカル開発・ビルド
+### 2. Verilog & 波形ビューア (`iverilog` WebAssembly + GTKWave風 VCD)
+- **ブラウザ内で本物の Icarus Verilog を実行**: WebAssembly 化された `ivlpp.wasm` + `ivl.wasm` + `vvp.wasm` が Web Worker 内で動作し、複数 `.v` ファイル（`` `include "defs.v" `` 対応）のコンパイル、構文エラー行のハイライト、`$display` 出力、`$dumpvars;` による `dump.vcd` 生成をサーバー不要で実行します。
+- **授業例題プリセット収録**: 第1回〜第4回スライドの半加算器 (`ha.v`)、4ビット加算器 (`adder4.v`)、ALU (`alu.v`)、ステートマシン (`state.v`)、演算スタック (`opstack.v`)、拡張命令フェッチ (`exfetch.v`)、および TinyCPU 全体一式を収録。
+- **GTKWave 風タイミングチャート**: SST モジュール階層ツリー・信号選択、カーソル時刻の値一覧、1bit波形（`0` / `1` / `x` 赤 / `z` ハイインピーダンス）と多ビットバス波形（HEX / 符号付10進 / 10進 / 2進）、拡大・縮小・エッジジャンプ、`dump.vcd` の保存・外部 `.vcd` 読み込みに対応。
 
-```bash
-corepack pnpm install
-corepack pnpm test
-corepack pnpm dev     # http://localhost:4321
-corepack pnpm build   # dist/ に静的ビルド出力
-```
+## ライセンスと謝辞
+
+- 本リポジトリのソースコードおよび収録されている Icarus Verilog WebAssembly モジュール (`public/iverilog/`) は **GNU General Public License v2.0 or later (GPL-2.0-or-later)** に従います。
+- Icarus Verilog © Stephen Williams and contributors (https://github.com/steveicarus/iverilog) / Emscripten WebAssembly build patches adapted from VeriSim by Şenol Görgönül (https://github.com/senolgulgonul/verisim).

@@ -23,7 +23,9 @@ import {
   type NumberFormat,
 } from './CpuDatapathSvg';
 import { CodeEditor } from './CodeEditor';
+import { VerilogPlayground } from '../verilog/VerilogPlayground';
 
+type TopWorkspaceMode = 'cpu' | 'verilog';
 type ExecGranularity = 'instruction' | 'clock';
 type MiddleTab = 'trace' | 'ram' | 'iverilog';
 
@@ -50,6 +52,12 @@ interface TraceRow {
 
 export const PlaygroundApp: React.FC = () => {
   const cpuRef = useRef<TinyCpuSimulator>(new TinyCpuSimulator());
+
+  const [workspaceMode, setWorkspaceMode] = useState<TopWorkspaceMode>('cpu');
+  const [injectedVerilogReq, setInjectedVerilogReq] = useState<{
+    verilogMem: string;
+    nonce: number;
+  } | null>(null);
 
   const [sampleId, setSampleId] = useState<string>('collatz');
   const [lang, setLang] = useState<InputLanguage>('tinyc');
@@ -141,6 +149,10 @@ export const PlaygroundApp: React.FC = () => {
   // Initialize from URL parameters on mount
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const urlTab = params.get('tab');
+    if (urlTab === 'verilog' || urlTab === 'iverilog') {
+      setWorkspaceMode('verilog');
+    }
     const urlMode = params.get('mode');
     if (urlMode === 'clock' || urlMode === 'instruction') {
       setExecMode(urlMode);
@@ -462,46 +474,102 @@ export const PlaygroundApp: React.FC = () => {
   const loadedWordCount =
     lang === 'machine' ? macRes?.entries.length ?? 0 : assembleRes?.words.length ?? 0;
 
+  const handleSendToIverilog = () => {
+    if (!verilogMemText.trim()) {
+      showToast('有効なプログラムをコンパイルまたはロードしてから実行してください');
+      return;
+    }
+    setIsRunning(false);
+    setInjectedVerilogReq({ verilogMem: verilogMemText, nonce: Date.now() });
+    setWorkspaceMode('verilog');
+    showToast('プログラムを ram.v に設定して iverilog シミュレーションを開始しました');
+  };
+
   return (
     <div className="pg-root">
       {/* Top Bar */}
       <header className="pg-topbar">
         <div className="pg-brand">
-          <h1 className="pg-title">TinyCPU Playground</h1>
-          <span className="pg-badge">
-            TINYC / TINYASM / 機械語 シミュレータ (iverilog アーキテクチャ準拠)
-          </span>
-        </div>
-
-        <div className="pg-top-actions">
-          <label className="pg-sample-label">
-            例題プログラム:
-            <select
-              value={sampleId}
-              onChange={(e) => handleSelectSample(e.target.value)}
-              className="pg-select"
+          <h1 className="pg-title">TinyCPU &amp; Verilog Playground</h1>
+          <div className="pg-workspace-switcher">
+            <button
+              type="button"
+              className={workspaceMode === 'cpu' ? 'active' : ''}
+              onClick={() => setWorkspaceMode('cpu')}
             >
-              {SAMPLE_PROGRAMS.map((s) => (
-                <option key={s.id} value={s.id}>
-                  [{s.language === 'machine' ? '機械語' : s.language.toUpperCase()}] {s.title}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <button
-            type="button"
-            className="pg-btn pg-btn-secondary"
-            onClick={() => setShowRefModal((v) => !v)}
-          >
-            {showRefModal ? '✕ 早見表を閉じる' : '📖 命令セット・文法早見表'}
-          </button>
-
-          <button type="button" className="pg-btn pg-btn-ghost" onClick={handleShareUrl}>
-            URL共有
-          </button>
+              🖥 TinyCPU シミュレータ (TINYC / TINYASM / 機械語)
+            </button>
+            <button
+              type="button"
+              className={workspaceMode === 'verilog' ? 'active' : ''}
+              onClick={() => setWorkspaceMode('verilog')}
+            >
+              ⚡ Verilog &amp; 波形ビューア (iverilog + GTKWave風 VCD)
+            </button>
+          </div>
         </div>
+
+        {workspaceMode === 'cpu' ? (
+          <div className="pg-top-actions">
+            <label className="pg-sample-label">
+              例題プログラム:
+              <select
+                value={sampleId}
+                onChange={(e) => handleSelectSample(e.target.value)}
+                className="pg-select"
+              >
+                {SAMPLE_PROGRAMS.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    [{s.language === 'machine' ? '機械語' : s.language.toUpperCase()}] {s.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="button"
+              className="pg-btn pg-btn-accent"
+              onClick={handleSendToIverilog}
+              title="現在のプログラムを ram.v に書き込んで本物の iverilog でシミュレーションし、タイミングチャートを表示します"
+            >
+              ⚡ iverilog &amp; 波形で見る →
+            </button>
+
+            <button
+              type="button"
+              className="pg-btn pg-btn-secondary"
+              onClick={() => setShowRefModal((v) => !v)}
+            >
+              {showRefModal ? '✕ 早見表を閉じる' : '📖 命令セット早見表'}
+            </button>
+
+            <button type="button" className="pg-btn pg-btn-ghost" onClick={handleShareUrl}>
+              URL共有
+            </button>
+          </div>
+        ) : (
+          <div className="pg-top-actions">
+            <button
+              type="button"
+              className="pg-btn pg-btn-secondary"
+              onClick={() => setWorkspaceMode('cpu')}
+            >
+              ← TinyCPU ブロック図シミュレータへ戻る
+            </button>
+          </div>
+        )}
       </header>
+
+      <div style={{ display: workspaceMode === 'verilog' ? 'block' : 'none' }}>
+        <VerilogPlayground
+          isActive={workspaceMode === 'verilog'}
+          injectedMemRequest={injectedVerilogReq}
+          onShowToast={showToast}
+        />
+      </div>
+
+      {workspaceMode === 'cpu' && (
+        <>
 
       {/* Collapsible Quick Reference Drawer */}
       {showRefModal && (
@@ -1153,6 +1221,8 @@ export const PlaygroundApp: React.FC = () => {
           </div>
         </section>
       </main>
+        </>
+      )}
 
       {toastMsg && <div className="pg-toast">{toastMsg}</div>}
     </div>

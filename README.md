@@ -2,8 +2,12 @@
 
 授業資料・書籍『プログラムがコンピュータで動く仕組み』に準拠した **TinyCPU データパスシミュレータ** および **ブラウザ内 `iverilog` + GTKWave風タイミングチャート（VCD波形ビューア）Playground** です。
 
-- **公開URL**: https://tinycpu.github.io/
-- **Verilog & 波形ビューア直リンク**: https://tinycpu.github.io/?tab=verilog
+- **トップ（入口）**: https://tinycpu.github.io/
+- **シミュレータ**: https://tinycpu.github.io/tinycpu/
+- **Verilog & 波形ビューア直リンク**: https://tinycpu.github.io/tinycpu/?tab=verilog
+- **学生用ユーザーポータル**: https://tinycpu.github.io/user_portal/ （授業システムへ移動するだけのページ。移動先は `src/pages/user_portal/index.astro`）
+
+以前のトップの URL（`/?tab=verilog`、共有した `/?code=…`）と `/playground/` は、シミュレータへ移動する。
 
 ## 2つの統合プレイグラウンド
 

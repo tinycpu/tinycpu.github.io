@@ -1,0 +1,20 @@
+---
+// The entrance of the students' portal of the lecture system (its own host: the sign-in and video cookies belong to it).
+// The address to give to students is this page's; the destination is only written here.
+const PORTAL = 'https://lecture.cs.hiroshima-u.ac.jp/';
+---
+
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <meta http-equiv="refresh" content={`0;url=${PORTAL}`} />
+    <title>学生用ユーザーポータルへ移動します</title>
+  </head>
+  <body style="margin: 0; padding: 2rem; background: #0b1120; color: #e2e8f0; font-family: sans-serif; line-height: 1.7;">
+    <p>学生用ユーザーポータルへ移動します。移動しないときは、次のリンクを開いてください。</p>
+    <p><a href={PORTAL} style="color: #93c5fd;">{PORTAL}</a></p>
+  </body>
+</html>

@@ -1,20 +1,83 @@
----
-import { PlaygroundApp } from '../components/playground/PlaygroundApp';
-import '../components/playground/playground.css';
----
-
 <!doctype html>
 <html lang="ja">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>TinyCPU Playground — TINYC / TINYASM / 機械語 シミュレータ</title>
-    <meta
-      name="description"
-      content="ブラウザ上でTINYC・TINYASMアセンブリ言語・機械語コードを入力し、TinyCPU（3状態・2クロック実行・iverilog準拠アーキテクチャ）の内部回路・バス・スタックの動きを観察できるシミュレータ。"
-    />
+    <title>TinyCPU</title>
+    <meta name="description" content="TinyCPU シミュレータと、学生用ユーザーポータルの入口。" />
+    <script is:inline>
+      // The simulator was at / until 2026-12: links such as /?tab=verilog and shared programs (/?code=...) go on there.
+      (function () {
+        var q = new URLSearchParams(location.search);
+        if (['tab', 'mode', 'code', 'lang', 'sample'].some(function (k) { return q.has(k); })) {
+          location.replace('/tinycpu/' + location.search + location.hash);
+        }
+      })();
+    </script>
   </head>
-  <body style="margin: 0; background: #0b1120;">
-    <PlaygroundApp client:only="react" />
+  <body>
+    <main>
+      <h1>TinyCPU</h1>
+      <nav>
+        <a href="/tinycpu/">
+          <h2>TinyCPU シミュレータ</h2>
+          <p>TINYC・TINYASM・機械語のプログラムを動かして、CPU の内部の動きを観察できます。Verilog のシミュレーションと波形の表示もできます。</p>
+        </a>
+        <a href="/user_portal/">
+          <h2>学生用ユーザーポータル</h2>
+          <p>授業動画の視聴と演習の提出。</p>
+          <p class="note">受講者専用（準備中）</p>
+        </a>
+      </nav>
+    </main>
   </body>
 </html>
+
+<style>
+  body {
+    margin: 0;
+    background: #0b1120;
+    color: #e2e8f0;
+    font-family: 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', system-ui, sans-serif;
+    line-height: 1.7;
+  }
+  main {
+    max-width: 52rem;
+    margin: 0 auto;
+    padding: 4rem 1.25rem;
+  }
+  h1 {
+    margin: 0 0 1.5rem;
+    font-size: 2rem;
+  }
+  nav {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+    gap: 1rem;
+  }
+  a {
+    padding: 1.25rem 1.4rem;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    background: #0f172a;
+    color: inherit;
+    text-decoration: none;
+  }
+  a:hover,
+  a:focus-visible {
+    border-color: #93c5fd;
+    outline: none;
+  }
+  h2 {
+    margin: 0 0 0.5rem;
+    color: #93c5fd;
+    font-size: 1.2rem;
+  }
+  p {
+    margin: 0;
+  }
+  .note {
+    margin-top: 0.5rem;
+    color: #fcd34d;
+  }
+</style>
